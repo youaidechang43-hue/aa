@@ -1,13 +1,12 @@
 const express = require('express');
 const { Innertube } = require('youtubei.js');
-const { Readable } = require('stream');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 let ytPromise = Innertube.create({ lang: 'ja', location: 'JP' });
 
-// 1. トップページ＆直接検索機能
+// 1. トップページ＆検索機能
 app.get('/', async (req, res) => {
   const query = req.query.q || '';
   let videos = [];
@@ -26,8 +25,7 @@ app.get('/', async (req, res) => {
       }));
       if (videos.length === 0) errorMsg = '動画が見つかりませんでした。';
     } catch (e) {
-      console.error(e);
-      errorMsg = '検索エラーが発生しました: ' + e.message;
+      errorMsg = '検索エラー: ' + e.message;
     }
   }
 
@@ -58,7 +56,7 @@ app.get('/', async (req, res) => {
       <div>
         ${videos.map(v => `
           <a class="item" href="/watch?v=${v.id}">
-            <img src="/thumb?url=${encodeURIComponent(v.thumb)}" alt="">
+            <img src="${v.thumb}" alt="">
             <div>
               <h3>${v.title}</h3>
               <p>${v.author} • ${v.views}</p>
@@ -71,20 +69,7 @@ app.get('/', async (req, res) => {
   `);
 });
 
-// サムネイル画像のプロキシ（YouTubeの画像ドメインがブロックされていても表示させる）
-app.get('/thumb', async (req, res) => {
-  const url = req.query.url;
-  if (!url) return res.status(400).end();
-  try {
-    const response = await fetch(url);
-    res.setHeader('Content-Type', response.headers.get('content-type') || 'image/jpeg');
-    Readable.fromWeb(response.body).pipe(res);
-  } catch (e) {
-    res.status(500).end();
-  }
-});
-
-// 2. 動画再生ページ
+// 2. 動画再生ページ（ストリームURLを取得してスマホで直接再生する方式）
 app.get('/watch', async (req, res) => {
   const videoId = req.query.v;
   if (!videoId) return res.redirect('/');
@@ -94,6 +79,10 @@ app.get('/watch', async (req, res) => {
     const info = await yt.getBasicInfo(videoId);
     const title = info.basic_info?.title || '動画再生';
     const author = info.basic_info?.author || '';
+
+    // 音声付きMP4のストリーム情報（直リンクURL）を取得
+    const format = info.chooseFormat({ type: 'video+audio', quality: 'best', format: 'mp4' });
+    const streamUrl = format?.decipher(yt.session.player) || format?.url || '';
 
     res.send(`
       <!DOCTYPE html>
@@ -110,34 +99,14 @@ app.get('/watch', async (req, res) => {
       </head>
       <body>
         <p><a href="/">← 検索に戻る</a></p>
-        <video src="/stream?v=${videoId}" controls autoplay playsinline></video>
+        ${streamUrl ? `<video src="${streamUrl}" controls autoplay playsinline></video>` : '<p>ストリームURLの取得に失敗しました</p>'}
         <h2>${title}</h2>
         <p>${author}</p>
       </body>
       </html>
     `);
   } catch (e) {
-    res.send(`動画情報の取得に失敗しました: ${e.message} <a href="/">戻る</a>`);
-  }
-});
-
-// 3. 動画データのプロキシ配信（自分のサーバー経由で映像を流す）
-app.get('/stream', async (req, res) => {
-  const videoId = req.query.v;
-  if (!videoId) return res.status(400).end();
-
-  try {
-    const yt = await ytPromise;
-    const stream = await yt.download(videoId, {
-      type: 'video+audio',
-      quality: 'best',
-      format: 'mp4'
-    });
-    res.setHeader('Content-Type', 'video/mp4');
-    Readable.fromWeb(stream).pipe(res);
-  } catch (e) {
-    console.error(e);
-    res.status(500).send('ストリーミングエラー: ' + e.message);
+    res.send(`取得エラー: ${e.message} <a href="/">戻る</a>`);
   }
 });
 
