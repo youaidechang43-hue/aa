@@ -2,30 +2,48 @@ const express = require('express');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// 複数の公開サーバーを用意（上から順に試して、つながる所を使う）
-const INSTANCES = [
-  'https://nerdvpn.de',
-  'https://yewtu.be',
+// 正しいサブドメイン付きの公開APIサーバー一覧
+const FALLBACK_INSTANCES = [
   'https://nadeko.net',
+  'https://nerdvpn.de',
+  'https://f5.si',
   'https://datura.network',
-  'https://privacyredirect.com'
+  'https://privacyredirect.com',
+  'https://yewtu.be'
 ];
 
-// つながるサーバーからデータを取得する関数
-async function fetchFromInstances(path) {
-  for (const base of INSTANCES) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(`${base}${path}`, { signal: controller.signal });
-      clearTimeout(timeout);
-      if (res.ok) {
-        const data = await res.json();
-        return { data, base };
-      }
-    } catch (e) {
-      // 失敗したら次のサーバーへ
+// 最新の稼働サーバー一覧を公式リストからも取得して混ぜる
+async function getInstances() {
+  try {
+    const res = await fetch('https://invidious.io', { signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      const list = await res.json();
+      const liveUrls = list
+        .filter(([_, info]) => info.api === true && info.type === 'https')
+        .map(([_, info]) => info.uri.replace(/\/$/, ''))
+        .slice(0, 6);
+      return [...new Set([...liveUrls, ...FALLBACK_INSTANCES])];
     }
+  } catch (e) {}
+  return FALLBACK_INSTANCES;
+}
+
+// 生きているサーバーを探してデータを取得する関数
+async function fetchFromInstances(path) {
+  const instances = await getInstances();
+  for (const base of instances) {
+    try {
+      const res = await fetch(`${base}${path}`, {
+        signal: AbortSignal.timeout(5000),
+        headers: { 'User-Agent': 'Mozilla/5.0' }
+      });
+      if (res.ok) {
+        const text = await res.text();
+        if (text.startsWith('{') || text.startsWith('[')) {
+          return { data: JSON.parse(text), base };
+        }
+      }
+    } catch (e) {}
   }
   return null;
 }
@@ -34,7 +52,7 @@ async function fetchFromInstances(path) {
 app.get('/', async (req, res) => {
   const query = req.query.q || '';
   let videos = [];
-  let usedBase = INSTANCES[0];
+  let usedBase = FALLBACK_INSTANCES[0];
   let errorMsg = '';
 
   if (query) {
@@ -44,7 +62,7 @@ app.get('/', async (req, res) => {
       usedBase = result.base;
       if (videos.length === 0) errorMsg = '動画が見つかりませんでした。';
     } else {
-      errorMsg = 'サーバーが混み合っています。少し待ってから再検索してください。';
+      errorMsg = '現在すべての公開APIが応答しませんでした。数分後に再試行してください。';
     }
   }
 
@@ -74,7 +92,7 @@ app.get('/', async (req, res) => {
       ${errorMsg ? `<p style="color:#ff6b6b;">${errorMsg}</p>` : ''}
       <div>
         ${videos.map(v => `
-          <a class="item" href="/watch?v=${v.videoId}&host=${encodeURIComponent(usedBase)}">
+          <a class="item" href="/watch?v=${v.videoId}">
             <img src="${usedBase}/vi/${v.videoId}/mqdefault.jpg" alt="">
             <div>
               <h3>${v.title}</h3>
